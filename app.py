@@ -13,15 +13,11 @@ from datetime import datetime
 # ==========================================
 # ★設定項目（必要に応じて変更してください）
 # ==========================================
-LOCAL_API_KEY = "sk-proj-dummy"
-SURVEY_PASSCODE = "2026"       # 参加者用の合言葉（配布資料に記載する番号）
-ADMIN_PASSWORD = "0512"   # 管理者用のCSVダウンロードパスワード
+SURVEY_PASSCODE = st.secrets["SURVEY_PASSCODE"]       # 参加者用の合言葉（配布資料に記載する番号）
+ADMIN_PASSWORD = st.secrets["ADMIN_PASSWORD"]   # 管理者用のCSVダウンロードパスワード
 # ==========================================
 
-try:
-    api_key = st.secrets["OPENAI_API_KEY"]
-except Exception:
-    api_key = LOCAL_API_KEY
+api_key = st.secrets["OPENAI_API_KEY"]
 
 client = OpenAI(api_key=api_key.strip())
 
