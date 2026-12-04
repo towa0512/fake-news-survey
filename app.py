@@ -4,20 +4,20 @@ from openai import OpenAI
 import feedparser
 import random
 import time
-import os
-import csv
 import uuid
 import re
 from datetime import datetime
+from zoneinfo import ZoneInfo
+import gspread
+from google.oauth2.service_account import Credentials
 
 # ==========================================
-# ★設定項目（必要に応じて変更してください）
+# ★設定項目（Streamlit Secrets から読み込み）
 # ==========================================
-SURVEY_PASSCODE = st.secrets["SURVEY_PASSCODE"]       # 参加者用の合言葉（配布資料に記載する番号）
-ADMIN_PASSWORD = st.secrets["ADMIN_PASSWORD"]   # 管理者用のCSVダウンロードパスワード
-# ==========================================
-
+SURVEY_PASSCODE = st.secrets["SURVEY_PASSCODE"]     # 参加者用の合言葉（配布資料に記載する番号）
+SPREADSHEET_ID = st.secrets["SPREADSHEET_ID"]       # 保存先のGoogleスプレッドシートID
 api_key = st.secrets["OPENAI_API_KEY"]
+# ==========================================
 
 client = OpenAI(api_key=api_key.strip())
 
@@ -30,32 +30,12 @@ st.set_page_config(
 # 自動翻訳バグ防止
 st.markdown('<meta name="google" content="notranslate">', unsafe_allow_html=True)
 
-# 白背景・黒文字・スマホ最適化・管理者メニュー視認性向上CSS
+# 白背景・黒文字・スマホ最適化CSS
 st.markdown("""
 <style>
     /* 全体の背景を明るいグレー白に設定 */
     .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
         background-color: #F1F5F9 !important;
-        color: #0F172A !important;
-    }
-    /* 左上のサイドバー開閉ボタン（>>）が背景に溶け込まないようハッキリ表示 */
-    [data-testid="collapsedControl"] {
-        background-color: #FFFFFF !important;
-        color: #0F172A !important;
-        border: 1px solid #94A3B8 !important;
-        border-radius: 6px !important;
-        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1) !important;
-    }
-    [data-testid="collapsedControl"] svg {
-        fill: #0F172A !important;
-        color: #0F172A !important;
-    }
-    /* サイドバー（研究管理者メニュー）内のデザインも白基調・黒文字に統一 */
-    [data-testid="stSidebar"] {
-        background-color: #FFFFFF !important;
-        border-right: 1px solid #CBD5E1 !important;
-    }
-    [data-testid="stSidebar"] * {
         color: #0F172A !important;
     }
     /* タイトルデザイン */
@@ -149,8 +129,7 @@ st.markdown("""
     }
     /* ボタンとボタン内の文字を「青背景＋真っ白文字」に固定 */
     .stButton > button,
-    [data-testid="stFormSubmitButton"] > button,
-    [data-testid="stDownloadButton"] > button {
+    [data-testid="stFormSubmitButton"] > button {
         width: 100% !important;
         background-color: #2563EB !important;
         border: none !important;
@@ -158,24 +137,21 @@ st.markdown("""
         padding: 0.75rem 1rem !important;
     }
     .stButton > button *,
-    [data-testid="stFormSubmitButton"] > button *,
-    [data-testid="stDownloadButton"] > button * {
+    [data-testid="stFormSubmitButton"] > button * {
         color: #FFFFFF !important;
         font-weight: 700 !important;
         font-size: 1.05rem !important;
     }
     .stButton > button:hover,
-    [data-testid="stFormSubmitButton"] > button:hover,
-    [data-testid="stDownloadButton"] > button:hover {
+    [data-testid="stFormSubmitButton"] > button:hover {
         background-color: #1D4ED8 !important;
     }
 </style>
 """, unsafe_allow_html=True)
 
-CSV_FILE = "survey_results.csv"
 TOTAL_QUESTIONS = 10
 
-NEW_CSV_HEADER = [
+SHEET_HEADER = [
     "回答日時",
     "回答者ID",
     "問題番号",
@@ -193,6 +169,43 @@ EXCLUDE_KEYWORDS = [
     "事故", "衝突", "火災", "火事", "逮捕", "容疑", "殺人", "事件",
     "結婚", "離婚", "熱愛", "妊娠", "出産", "天気予報", "気象情報"
 ]
+
+def get_worksheet():
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive"
+    ]
+    creds_dict = dict(st.secrets["gcp_service_account"])
+    creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
+    gc = gspread.authorize(creds)
+    sh = gc.open_by_key(SPREADSHEET_ID.strip())
+    worksheet = sh.sheet1
+
+    # 1行目が空またはヘッダーと異なる場合はヘッダーを挿入
+    first_row = worksheet.row_values(1)
+    if not first_row:
+        worksheet.append_row(SHEET_HEADER, value_input_option="USER_ENTERED")
+    return worksheet
+
+def save_all_results_to_sheets(answers_list):
+    worksheet = get_worksheet()
+    submit_timestamp = datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y/%m/%d %H:%M")
+
+    rows_to_append = []
+    for ans in answers_list:
+        rows_to_append.append([
+            submit_timestamp,
+            ans["participant_id"],
+            ans["q_num"],
+            ans["article_type"],
+            int(ans["score_num"]),
+            ans["score_label"],
+            ans["clean_reason"],
+            ans["response_time"],
+            ans["clean_headline"],
+            ans["clean_body"]
+        ])
+    worksheet.append_rows(rows_to_append, value_input_option="USER_ENTERED")
 
 def scroll_to_top(trigger_id):
     js = f"""
@@ -266,48 +279,6 @@ def get_real_news():
             "source": "出典: 報道機関ニュース"
         }
 
-def init_csv():
-    need_new_file = False
-    if not os.path.exists(CSV_FILE):
-        need_new_file = True
-    else:
-        try:
-            with open(CSV_FILE, mode="r", encoding="utf-8-sig") as f:
-                reader = csv.reader(f)
-                first_row = next(reader, [])
-                if first_row != NEW_CSV_HEADER:
-                    need_new_file = True
-        except Exception:
-            need_new_file = True
-
-    if need_new_file:
-        if os.path.exists(CSV_FILE):
-            backup_name = f"survey_results_old_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
-            os.rename(CSV_FILE, backup_name)
-        with open(CSV_FILE, mode="w", newline="", encoding="utf-8-sig") as f:
-            writer = csv.writer(f)
-            writer.writerow(NEW_CSV_HEADER)
-
-def save_all_results_to_csv(answers_list):
-    init_csv()
-    submit_timestamp = datetime.now().strftime("%Y/%m/%d %H:%M")
-
-    with open(CSV_FILE, mode="a", newline="", encoding="utf-8-sig") as f:
-        writer = csv.writer(f)
-        for ans in answers_list:
-            writer.writerow([
-                submit_timestamp,
-                ans["participant_id"],
-                ans["q_num"],
-                ans["article_type"],
-                ans["score_num"],
-                ans["score_label"],
-                ans["clean_reason"],
-                ans["response_time"],
-                ans["clean_headline"],
-                ans["clean_body"]
-            ])
-
 def generate_next_news():
     st.session_state["is_fake"] = random.choice([True, False])
     st.session_state["start_time"] = time.time()
@@ -348,26 +319,6 @@ def generate_next_news():
         real_news = get_real_news()
         st.session_state["news_headline"] = real_news["headline"]
         st.session_state["news_body"] = real_news["body"]
-
-# ==========================================
-# サイドバー（管理者用・パスワード保護付き）
-# ==========================================
-st.sidebar.title("研究管理者メニュー")
-init_csv()
-admin_input = st.sidebar.text_input("管理者パスワード", type="password", key="admin_pw_input")
-
-if admin_input == ADMIN_PASSWORD:
-    st.sidebar.success("管理者認証済み")
-    if os.path.exists(CSV_FILE):
-        with open(CSV_FILE, "rb") as f:
-            st.sidebar.download_button(
-                label="📥 回答データ(CSV)をダウンロード",
-                data=f.read(),
-                file_name=f"survey_results_{datetime.now().strftime('%Y%m%d')}.csv",
-                mime="text/csv"
-            )
-elif admin_input != "":
-    st.sidebar.error("パスワードが違います")
 
 # ==========================================
 # メイン画面タイトル
@@ -515,10 +466,14 @@ elif st.session_state["step"] == "question":
                         generate_next_news()
                     st.rerun()
                 else:
-                    save_all_results_to_csv(st.session_state["answers"])
-                    st.session_state["answers"] = []
-                    st.session_state["step"] = "result"
-                    st.rerun()
+                    try:
+                        with st.spinner("回答データを保存しています..."):
+                            save_all_results_to_sheets(st.session_state["answers"])
+                        st.session_state["answers"] = []
+                        st.session_state["step"] = "result"
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"⚠️ データの保存中にエラーが発生しました。通信環境をご確認のうえ再度「回答を送信」を押してください。（詳細: {e}）")
 
 # 【画面3】全10問完了画面
 elif st.session_state["step"] == "result":
