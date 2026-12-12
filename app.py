@@ -30,9 +30,17 @@ st.set_page_config(
 # 自動翻訳バグ防止
 st.markdown('<meta name="google" content="notranslate">', unsafe_allow_html=True)
 
-# 白背景・黒文字・スマホ最適化CSS
+# 白背景・黒文字・スマホ最適化・日本語フォント完全固定CSS
 st.markdown("""
 <style>
+    @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;600;700;800&display=swap');
+
+    /* アプリ全体のフォントを Noto Sans JP に強制統一 */
+    html, body, .stApp, [data-testid="stAppViewContainer"],
+    h1, h2, h3, p, span, label, div, textarea, input, button {
+        font-family: 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', sans-serif !important;
+    }
+
     .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
         background-color: #F1F5F9 !important;
         color: #0F172A !important;
@@ -243,6 +251,11 @@ def clean_html(raw_html):
     cleanr = re.compile('<.*?>')
     return re.sub(cleanr, '', raw_html).strip()
 
+def normalize_japanese_text(text):
+    # 新聞・報道特有のカタカナ表記（「コメ」など）や余計な空白を自然な表記に整える
+    text = text.replace("コメ", "米")
+    return text.strip()
+
 def get_real_news(used_headlines):
     valid_entries = []
     seen_in_pool = set()
@@ -250,12 +263,12 @@ def get_real_news(used_headlines):
     for category_name, url in NHK_CATEGORY_FEEDS:
         feed = feedparser.parse(url)
         for entry in feed.entries:
-            title = entry.get("title", "").strip()
+            title = normalize_japanese_text(entry.get("title", ""))
             # 既に出題済みの見出し、または他フィードで既にプール済みの見出しは除外
             if not title or title in used_headlines or title in seen_in_pool:
                 continue
 
-            summary = clean_html(entry.get("summary", entry.get("description", "")))
+            summary = normalize_japanese_text(clean_html(entry.get("summary", entry.get("description", ""))))
             full_check_text = title + summary
             if any(kw in full_check_text for kw in EXCLUDE_KEYWORDS):
                 continue
@@ -276,7 +289,6 @@ def get_real_news(used_headlines):
             "category": chosen["category"]
         }
     else:
-        # 万一RSSがすべて枯渇した場合の重複しないフォールバック
         fallback_pool = [
             {
                 "headline": "国内の再生可能エネルギー導入比率、過去最高を更新",
@@ -304,20 +316,22 @@ def generate_next_news():
         chosen_category = random.choice(AI_CATEGORIES)
         past_titles_text = "、".join(list(used_headlines)[-10:]) if used_headlines else "なし"
 
-        # 重複しない見出しが生成されるまで最大3回試行
         headline = ""
         body = ""
         for _ in range(3):
             res = client.chat.completions.create(
                 model="gpt-4o-mini",
-                temperature=0.9,
+                temperature=0.7,
                 messages=[
                     {
                         "role": "system",
                         "content": (
-                            f"あなたは日本の大手報道機関の記者です。『{chosen_category}』分野のテーマで、"
-                            "現実味のある完全に架空のニュース記事を日本語で1件作成してください。"
-                            "地震・事件・事故・訃報・結婚などの速報系は避け、調査報告・新技術・政策・企業動向などの記事にしてください。"
+                            f"あなたは日本の大手報道機関の校閲済み記事を作成する記者です。『{chosen_category}』分野のテーマで、"
+                            "現実味のある完全に架空のニュース記事を日本語で1件作成してください。\n"
+                            "【厳守事項】\n"
+                            "1. 誤字脱字、存在しない造語、不自然な熟語、誤った漢字変換は絶対に使わないこと。\n"
+                            "2. 『米（こめ）』などの一般的な名詞を『コメ』のように不必要にカタカナ表記せず、標準的な漢字・ひらがなで自然な日本語にすること。\n"
+                            "3. 地震・事件・事故・訃報・結婚などの速報系は避け、調査報告・新技術・政策・企業動向などの記事にすること。"
                         )
                     },
                     {
@@ -333,11 +347,11 @@ def generate_next_news():
             raw_text = res.choices[0].message.content.strip()
             lines = [line.strip() for line in raw_text.split("\n") if line.strip()]
             if len(lines) >= 2:
-                headline = lines[0].replace("【", "").replace("】", "")
-                body = " ".join(lines[1:])
+                headline = normalize_japanese_text(lines[0].replace("【", "").replace("】", ""))
+                body = normalize_japanese_text(" ".join(lines[1:]))
             else:
                 headline = f"{chosen_category}分野の最新動向に関する調査報告が公表"
-                body = raw_text
+                body = normalize_japanese_text(raw_text)
 
             if headline not in used_headlines:
                 break
@@ -414,7 +428,7 @@ if st.session_state["step"] == "start":
         st.session_state["participant_id"] = str(uuid.uuid4())[:8]
         st.session_state["q_num"] = 1
         st.session_state["answers"] = []
-        st.session_state["used_headlines"] = set()  # 出題済み見出しリストを初期化
+        st.session_state["used_headlines"] = set()
         st.session_state["step"] = "question"
         st.session_state["need_scroll_top"] = True
 
