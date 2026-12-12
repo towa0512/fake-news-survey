@@ -14,7 +14,7 @@ from google.oauth2.service_account import Credentials
 # ==========================================
 # ★設定項目（Streamlit Secrets から読み込み）
 # ==========================================
-SURVEY_PASSCODE = st.secrets["SURVEY_PASSCODE"]     # 参加者用の合言葉（配布資料に記載する番号）
+SURVEY_PASSCODE = st.secrets["SURVEY_PASSCODE"]     # 参加者用の合言葉
 SPREADSHEET_ID = st.secrets["SPREADSHEET_ID"]       # 保存先のGoogleスプレッドシートID
 api_key = st.secrets["OPENAI_API_KEY"]
 # ==========================================
@@ -33,12 +33,10 @@ st.markdown('<meta name="google" content="notranslate">', unsafe_allow_html=True
 # 白背景・黒文字・スマホ最適化CSS
 st.markdown("""
 <style>
-    /* 全体の背景を明るいグレー白に設定 */
     .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
         background-color: #F1F5F9 !important;
         color: #0F172A !important;
     }
-    /* タイトルデザイン */
     h1 {
         font-size: 1.4rem !important;
         font-weight: 800 !important;
@@ -47,7 +45,6 @@ st.markdown("""
         border-bottom: 3px solid #2563EB !important;
         margin-bottom: 1rem !important;
     }
-    /* ニュース記事カード */
     .news-card {
         background-color: #FFFFFF !important;
         border: 1px solid #CBD5E1 !important;
@@ -80,7 +77,6 @@ st.markdown("""
         color: #1E293B !important;
         line-height: 1.75 !important;
     }
-    /* 回答フォーム枠 */
     [data-testid="stForm"] {
         background-color: #FFFFFF !important;
         border: 1px solid #CBD5E1 !important;
@@ -88,14 +84,12 @@ st.markdown("""
         padding: 18px !important;
         box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05) !important;
     }
-    /* フォーム内の質問文・選択肢ラベルをすべてくっきり濃い黒に強制 */
     [data-testid="stForm"] p,
     [data-testid="stForm"] label,
     [data-testid="stForm"] span,
     .stMarkdown p {
         color: #0F172A !important;
     }
-    /* ラジオボタンの各選択肢カード */
     div[role="radiogroup"] > label {
         background-color: #F8FAFC !important;
         border: 1px solid #94A3B8 !important;
@@ -108,7 +102,6 @@ st.markdown("""
         color: #0F172A !important;
         font-weight: 600 !important;
     }
-    /* 入力欄（テキストエリア・パスワード欄）：白背景・黒文字・サイズ変更不可に固定 */
     [data-testid="stTextArea"] div[data-baseweb="textarea"],
     [data-testid="stTextArea"] div[data-baseweb="base-input"],
     [data-testid="stTextInput"] div[data-baseweb="input"],
@@ -127,7 +120,6 @@ st.markdown("""
     [data-testid="stTextInput"] input::placeholder {
         color: #64748B !important;
     }
-    /* ボタンとボタン内の文字を「青背景＋真っ白文字」に固定 */
     .stButton > button,
     [data-testid="stFormSubmitButton"] > button {
         width: 100% !important;
@@ -151,24 +143,36 @@ st.markdown("""
 
 TOTAL_QUESTIONS = 10
 
-SHEET_HEADER = [
-    "回答日時",
-    "回答者ID",
-    "問題番号",
-    "記事種別",
-    "信頼スコア(1-5)",
-    "評価ラベル",
-    "判断の理由",
-    "反応時間(秒)",
-    "ニュース見出し",
-    "ニュース本文"
-]
+# 1人1行（横持ち形式）のヘッダー自動生成（全72列）
+SHEET_HEADER = ["回答日時", "回答者ID"]
+for i in range(1, TOTAL_QUESTIONS + 1):
+    SHEET_HEADER.extend([
+        f"Q{i}_記事種別",
+        f"Q{i}_カテゴリー",
+        f"Q{i}_信頼スコア(1-5)",
+        f"Q{i}_判断理由",
+        f"Q{i}_反応時間(秒)",
+        f"Q{i}_ニュース見出し",
+        f"Q{i}_ニュース本文"
+    ])
 
 EXCLUDE_KEYWORDS = [
     "地震", "震度", "津波", "速報", "死去", "訃報", "亡くな", "死亡",
     "事故", "衝突", "火災", "火事", "逮捕", "容疑", "殺人", "事件",
     "結婚", "離婚", "熱愛", "妊娠", "出産", "天気予報", "気象情報"
 ]
+
+# NHK RSS（カテゴリー別フィード）
+NHK_CATEGORY_FEEDS = [
+    ("社会", "https://www3.nhk.or.jp/rss/news/cat1.xml"),
+    ("科学・文化", "https://www3.nhk.or.jp/rss/news/cat3.xml"),
+    ("政治", "https://www3.nhk.or.jp/rss/news/cat4.xml"),
+    ("経済", "https://www3.nhk.or.jp/rss/news/cat5.xml"),
+    ("国際", "https://www3.nhk.or.jp/rss/news/cat6.xml"),
+]
+
+# AIニュース生成用のカテゴリーリスト
+AI_CATEGORIES = ["政治", "経済", "社会", "科学・文化", "環境・生活"]
 
 def get_worksheet():
     scopes = [
@@ -181,31 +185,30 @@ def get_worksheet():
     sh = gc.open_by_key(SPREADSHEET_ID.strip())
     worksheet = sh.sheet1
 
-    # 1行目が空またはヘッダーと異なる場合はヘッダーを挿入
+    # 1行目が空の場合はヘッダーを挿入
     first_row = worksheet.row_values(1)
     if not first_row:
         worksheet.append_row(SHEET_HEADER, value_input_option="USER_ENTERED")
     return worksheet
 
-def save_all_results_to_sheets(answers_list):
+def save_participant_row_to_sheets(participant_id, answers_list):
     worksheet = get_worksheet()
     submit_timestamp = datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y/%m/%d %H:%M")
 
-    rows_to_append = []
+    # 1人分の全10問データを1行のリストにまとめる
+    one_row = [submit_timestamp, participant_id]
     for ans in answers_list:
-        rows_to_append.append([
-            submit_timestamp,
-            ans["participant_id"],
-            ans["q_num"],
+        one_row.extend([
             ans["article_type"],
+            ans["category"],
             int(ans["score_num"]),
-            ans["score_label"],
             ans["clean_reason"],
             ans["response_time"],
             ans["clean_headline"],
             ans["clean_body"]
         ])
-    worksheet.append_rows(rows_to_append, value_input_option="USER_ENTERED")
+
+    worksheet.append_row(one_row, value_input_option="USER_ENTERED")
 
 def scroll_to_top(trigger_id):
     js = f"""
@@ -240,85 +243,115 @@ def clean_html(raw_html):
     cleanr = re.compile('<.*?>')
     return re.sub(cleanr, '', raw_html).strip()
 
-def get_real_news():
-    rss_urls = [
-        "https://www3.nhk.or.jp/rss/news/cat0.xml",
-        "https://www3.nhk.or.jp/rss/news/cat5.xml",
-        "https://www3.nhk.or.jp/rss/news/cat3.xml"
-    ]
-    
+def get_real_news(used_headlines):
     valid_entries = []
-    for url in rss_urls:
+    seen_in_pool = set()
+
+    for category_name, url in NHK_CATEGORY_FEEDS:
         feed = feedparser.parse(url)
         for entry in feed.entries:
             title = entry.get("title", "").strip()
+            # 既に出題済みの見出し、または他フィードで既にプール済みの見出しは除外
+            if not title or title in used_headlines or title in seen_in_pool:
+                continue
+
             summary = clean_html(entry.get("summary", entry.get("description", "")))
-            
             full_check_text = title + summary
             if any(kw in full_check_text for kw in EXCLUDE_KEYWORDS):
                 continue
-            
+
             if len(summary) >= 60:
+                seen_in_pool.add(title)
                 valid_entries.append({
                     "headline": title,
                     "body": summary,
-                    "link": entry.get("link", "")
+                    "category": category_name
                 })
-    
+
     if valid_entries:
         chosen = random.choice(valid_entries)
         return {
             "headline": chosen["headline"],
             "body": chosen["body"],
-            "source": f"出典: NHKニュース（{chosen['link']}）"
+            "category": chosen["category"]
         }
     else:
-        return {
-            "headline": "国内の再生可能エネルギー導入比率、過去最高を更新",
-            "body": "経済産業省は昨年度の電源構成に関する調査結果を公表し、太陽光や風力などの再生可能エネルギーが全体の25％を超えたと発表した。今後は送電網の増強や蓄電池の導入支援を強化し、さらなる普及を目指す方針だ。",
-            "source": "出典: 報道機関ニュース"
-        }
+        # 万一RSSがすべて枯渇した場合の重複しないフォールバック
+        fallback_pool = [
+            {
+                "headline": "国内の再生可能エネルギー導入比率、過去最高を更新",
+                "body": "経済産業省は昨年度の電源構成に関する調査結果を公表し、太陽光や風力などの再生可能エネルギーが全体の25％を超えたと発表した。今後は送電網の増強や蓄電池の導入支援を強化し、さらなる普及を目指す方針だ。",
+                "category": "経済"
+            },
+            {
+                "headline": "次世代量子暗号通信の実証実験、都市圏ネットワークで成功",
+                "body": "情報通信研究機構は、盗聴が理論上不可能とされる量子暗号通信を実際の光ファイバー網で長距離伝送する実証実験に成功したと発表した。金融機関や行政機関での実用化に向け、装置の小型化を進める。",
+                "category": "科学・文化"
+            }
+        ]
+        unused_fallbacks = [f for f in fallback_pool if f["headline"] not in used_headlines]
+        return unused_fallbacks[0] if unused_fallbacks else fallback_pool[0]
 
 def generate_next_news():
+    if "used_headlines" not in st.session_state:
+        st.session_state["used_headlines"] = set()
+
+    used_headlines = st.session_state["used_headlines"]
     st.session_state["is_fake"] = random.choice([True, False])
     st.session_state["start_time"] = time.time()
-    
+
     if st.session_state["is_fake"]:
-        res = client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "あなたは日本の大手報道機関の記者です。社会・経済・科学技術・環境・生活のいずれかのテーマで、"
-                        "現実味のある完全に架空のニュース記事を日本語で1件作成してください。"
-                        "地震・事件・事故・訃報・結婚などの速報系は避け、調査報告・新技術・政策・企業動向などの記事にしてください。"
-                    )
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        "1行目に『見出し（25〜35文字程度・【】は不要）』を書き、改行を1つ入れて2行目に『本文（120〜160文字程度・2〜3文の報道調）』を書いてください。\n"
-                        "見出しと本文の2段落のみ出力し、余計なラベルや挨拶は一切書かないでください。"
-                    )
-                }
-            ]
-        )
-        raw_text = res.choices[0].message.content.strip()
-        lines = [line.strip() for line in raw_text.split("\n") if line.strip()]
-        if len(lines) >= 2:
-            headline = lines[0].replace("【", "").replace("】", "")
-            body = " ".join(lines[1:])
-        else:
-            headline = "国内の最新技術動向に関する調査報告が公表"
-            body = raw_text
-            
+        chosen_category = random.choice(AI_CATEGORIES)
+        past_titles_text = "、".join(list(used_headlines)[-10:]) if used_headlines else "なし"
+
+        # 重複しない見出しが生成されるまで最大3回試行
+        headline = ""
+        body = ""
+        for _ in range(3):
+            res = client.chat.completions.create(
+                model="gpt-4o-mini",
+                temperature=0.9,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            f"あなたは日本の大手報道機関の記者です。『{chosen_category}』分野のテーマで、"
+                            "現実味のある完全に架空のニュース記事を日本語で1件作成してください。"
+                            "地震・事件・事故・訃報・結婚などの速報系は避け、調査報告・新技術・政策・企業動向などの記事にしてください。"
+                        )
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            "1行目に『見出し（25〜35文字程度・【】は不要）』を書き、改行を1つ入れて2行目に『本文（120〜160文字程度・2〜3文の報道調）』を書いてください。\n"
+                            f"なお、すでに出題済みの次の見出し・題材とは絶対に重複させないでください：【{past_titles_text}】\n"
+                            "見出しと本文の2段落のみ出力し、余計なラベルや挨拶は一切書かないでください。"
+                        )
+                    }
+                ]
+            )
+            raw_text = res.choices[0].message.content.strip()
+            lines = [line.strip() for line in raw_text.split("\n") if line.strip()]
+            if len(lines) >= 2:
+                headline = lines[0].replace("【", "").replace("】", "")
+                body = " ".join(lines[1:])
+            else:
+                headline = f"{chosen_category}分野の最新動向に関する調査報告が公表"
+                body = raw_text
+
+            if headline not in used_headlines:
+                break
+
         st.session_state["news_headline"] = headline
         st.session_state["news_body"] = body
+        st.session_state["news_category"] = chosen_category
+        used_headlines.add(headline)
     else:
-        real_news = get_real_news()
+        real_news = get_real_news(used_headlines)
         st.session_state["news_headline"] = real_news["headline"]
         st.session_state["news_body"] = real_news["body"]
+        st.session_state["news_category"] = real_news["category"]
+        used_headlines.add(real_news["headline"])
 
 # ==========================================
 # メイン画面タイトル
@@ -341,7 +374,7 @@ if not st.session_state["authenticated"]:
         </div>
     </div>
     """, unsafe_allow_html=True)
-    
+
     with st.form("auth_form"):
         passcode_input = st.text_input("調査パスコード", placeholder="例：1111")
         auth_submitted = st.form_submit_button("認証して進む ➔")
@@ -376,14 +409,15 @@ if st.session_state["step"] == "start":
         </div>
     </div>
     """, unsafe_allow_html=True)
-    
+
     if st.button("アンケートを開始する"):
         st.session_state["participant_id"] = str(uuid.uuid4())[:8]
         st.session_state["q_num"] = 1
         st.session_state["answers"] = []
+        st.session_state["used_headlines"] = set()  # 出題済み見出しリストを初期化
         st.session_state["step"] = "question"
         st.session_state["need_scroll_top"] = True
-        
+
         with st.spinner("1問目のニュース記事を準備しています..."):
             generate_next_news()
         st.rerun()
@@ -391,10 +425,10 @@ if st.session_state["step"] == "start":
 # 【画面2】質問画面
 elif st.session_state["step"] == "question":
     current_q = st.session_state["q_num"]
-    
+
     st.markdown(f"**第 {current_q} 問 / 全 {TOTAL_QUESTIONS} 問**")
     st.progress(current_q / TOTAL_QUESTIONS)
-    
+
     st.markdown(f"""
     <div class="news-card">
         <div class="news-badge">提示記事 {current_q}</div>
@@ -402,7 +436,7 @@ elif st.session_state["step"] == "question":
         <div class="news-body">{st.session_state["news_body"]}</div>
     </div>
     """, unsafe_allow_html=True)
-    
+
     with st.form(key=f"q_form_{current_q}"):
         trust_score = st.radio(
             "Q1.【必須】この記事の内容はどの程度信頼できると感じますか？",
@@ -416,19 +450,19 @@ elif st.session_state["step"] == "question":
             index=None,
             key=f"score_{current_q}"
         )
-        
+
         st.markdown("<br>", unsafe_allow_html=True)
-        
+
         reason = st.text_area(
             "Q2.【必須】そのように判断した理由や、気になった点をご記入ください",
             placeholder="例：具体的な数値があり信頼できる / 表現に違和感がある",
             height=130,
             key=f"reason_{current_q}"
         )
-        
+
         submit_label = "次の問題へ進む ➔" if current_q < TOTAL_QUESTIONS else "回答を送信して完了する ➔"
         submitted = st.form_submit_button(submit_label)
-        
+
         if submitted:
             if trust_score is None:
                 st.error("⚠️ Q1の選択肢（1〜5）をいずれか1つ選択してください。")
@@ -437,8 +471,8 @@ elif st.session_state["step"] == "question":
             else:
                 response_time = round(time.time() - st.session_state["start_time"], 2)
                 article_type = "フェイク(AI)" if st.session_state["is_fake"] else "本物(実在)"
+                category = st.session_state.get("news_category", "未分類")
                 score_num = trust_score.split(":")[0].strip()
-                score_label = trust_score.split(":")[1].strip()
                 clean_headline = st.session_state["news_headline"].replace("\n", " ").replace("\r", "").strip()
                 clean_body = st.session_state["news_body"].replace("\n", " ").replace("\r", "").strip()
                 clean_reason = reason.replace("\n", " ").replace("\r", "").strip()
@@ -447,19 +481,17 @@ elif st.session_state["step"] == "question":
                     st.session_state["answers"] = []
 
                 st.session_state["answers"].append({
-                    "participant_id": st.session_state["participant_id"],
-                    "q_num": current_q,
                     "article_type": article_type,
+                    "category": category,
                     "score_num": score_num,
-                    "score_label": score_label,
                     "clean_reason": clean_reason,
                     "response_time": response_time,
                     "clean_headline": clean_headline,
                     "clean_body": clean_body
                 })
-                
+
                 st.session_state["need_scroll_top"] = True
-                
+
                 if current_q < TOTAL_QUESTIONS:
                     st.session_state["q_num"] += 1
                     with st.spinner(f"{st.session_state['q_num']}問目のニュース記事を準備しています..."):
@@ -468,12 +500,16 @@ elif st.session_state["step"] == "question":
                 else:
                     try:
                         with st.spinner("回答データを保存しています..."):
-                            save_all_results_to_sheets(st.session_state["answers"])
+                            save_participant_row_to_sheets(
+                                st.session_state["participant_id"],
+                                st.session_state["answers"]
+                            )
                         st.session_state["answers"] = []
+                        st.session_state["used_headlines"] = set()
                         st.session_state["step"] = "result"
                         st.rerun()
                     except Exception as e:
-                        st.error(f"⚠️ データの保存中にエラーが発生しました。通信環境をご確認のうえ再度「回答を送信」を押してください。（詳細: {e}）")
+                        st.error(f"⚠️ データの保存中にエラーが発生しました。通信環境をご確認のうえ再度「回答を送信」を押してください。（詳細: {type(e).__name__} / {repr(e)}）")
 
 # 【画面3】全10問完了画面
 elif st.session_state["step"] == "result":
@@ -488,7 +524,7 @@ elif st.session_state["step"] == "result":
         </div>
     </div>
     """, unsafe_allow_html=True)
-    
+
     st.markdown("<br>", unsafe_allow_html=True)
     if st.button("最初の画面に戻る（別の人が回答する場合）"):
         st.session_state["step"] = "start"
