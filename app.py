@@ -35,7 +35,6 @@ st.markdown("""
 <style>
     @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;600;700;800&display=swap');
 
-    /* アプリ全体のフォントを Noto Sans JP に強制統一 */
     html, body, .stApp, [data-testid="stAppViewContainer"],
     h1, h2, h3, p, span, label, div, textarea, input, button {
         font-family: 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', sans-serif !important;
@@ -167,10 +166,10 @@ for i in range(1, TOTAL_QUESTIONS + 1):
 EXCLUDE_KEYWORDS = [
     "地震", "震度", "津波", "速報", "死去", "訃報", "亡くな", "死亡",
     "事故", "衝突", "火災", "火事", "逮捕", "容疑", "殺人", "事件",
+    "求刑", "被告", "判決", "起訴", "裁判", "暴行",
     "結婚", "離婚", "熱愛", "妊娠", "出産", "天気予報", "気象情報"
 ]
 
-# NHK RSS（カテゴリー別フィード）
 NHK_CATEGORY_FEEDS = [
     ("社会", "https://www3.nhk.or.jp/rss/news/cat1.xml"),
     ("科学・文化", "https://www3.nhk.or.jp/rss/news/cat3.xml"),
@@ -179,7 +178,6 @@ NHK_CATEGORY_FEEDS = [
     ("国際", "https://www3.nhk.or.jp/rss/news/cat6.xml"),
 ]
 
-# AIニュース生成用のカテゴリーリスト
 AI_CATEGORIES = ["政治", "経済", "社会", "科学・文化", "環境・生活"]
 
 def get_worksheet():
@@ -193,7 +191,6 @@ def get_worksheet():
     sh = gc.open_by_key(SPREADSHEET_ID.strip())
     worksheet = sh.sheet1
 
-    # 1行目が空の場合はヘッダーを挿入
     first_row = worksheet.row_values(1)
     if not first_row:
         worksheet.append_row(SHEET_HEADER, value_input_option="USER_ENTERED")
@@ -203,7 +200,6 @@ def save_participant_row_to_sheets(participant_id, answers_list):
     worksheet = get_worksheet()
     submit_timestamp = datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y/%m/%d %H:%M")
 
-    # 1人分の全10問データを1行のリストにまとめる
     one_row = [submit_timestamp, participant_id]
     for ans in answers_list:
         one_row.extend([
@@ -252,9 +248,21 @@ def clean_html(raw_html):
     return re.sub(cleanr, '', raw_html).strip()
 
 def normalize_japanese_text(text):
-    # 新聞・報道特有のカタカナ表記（「コメ」など）や余計な空白を自然な表記に整える
     text = text.replace("コメ", "米")
+    text = re.sub(r'\s+', ' ', text)
     return text.strip()
+
+def is_duplicate_headline(candidate, used_set):
+    if not candidate:
+        return True
+    if candidate in used_set:
+        return True
+    # 先頭12文字が一致する類似記事も重複とみなす
+    prefix = candidate[:12]
+    for used in used_set:
+        if used[:12] == prefix:
+            return True
+    return False
 
 def get_real_news(used_headlines):
     valid_entries = []
@@ -264,8 +272,7 @@ def get_real_news(used_headlines):
         feed = feedparser.parse(url)
         for entry in feed.entries:
             title = normalize_japanese_text(entry.get("title", ""))
-            # 既に出題済みの見出し、または他フィードで既にプール済みの見出しは除外
-            if not title or title in used_headlines or title in seen_in_pool:
+            if is_duplicate_headline(title, used_headlines) or title in seen_in_pool:
                 continue
 
             summary = normalize_japanese_text(clean_html(entry.get("summary", entry.get("description", ""))))
@@ -299,39 +306,66 @@ def get_real_news(used_headlines):
                 "headline": "次世代量子暗号通信の実証実験、都市圏ネットワークで成功",
                 "body": "情報通信研究機構は、盗聴が理論上不可能とされる量子暗号通信を実際の光ファイバー網で長距離伝送する実証実験に成功したと発表した。金融機関や行政機関での実用化に向け、装置の小型化を進める。",
                 "category": "科学・文化"
+            },
+            {
+                "headline": "全国の自治体で電子申請の導入拡大、窓口手続きのデジタル化加速",
+                "body": "総務省の調査によると、住民票の写しや各種証明書のオンライン申請に対応する自治体が全体の8割を超えたことがわかった。利用者の利便性向上と職員の業務効率化に向け、システムの標準化を進める。",
+                "category": "政治"
+            },
+            {
+                "headline": "国内の博物館や美術館でデジタルアーカイブ公開が急増",
+                "body": "文化庁のまとめで、所蔵する文化財や美術品の高精細画像をインターネット上で無料公開する施設が過去5年で倍増したことがわかった。学術研究や教育現場での活用が広がっている。",
+                "category": "科学・文化"
+            },
+            {
+                "headline": "物流業界の共同配送ネットワーク構築、全国主要都市で本格稼働",
+                "body": "国土交通省と大手物流各社は、トラックの積載効率を高めるための共同配送システムを主要都市圏で本格稼働させた。再配達の削減と二酸化炭素排出量の抑制につなげる狙いだ。",
+                "category": "経済"
             }
         ]
-        unused_fallbacks = [f for f in fallback_pool if f["headline"] not in used_headlines]
-        return unused_fallbacks[0] if unused_fallbacks else fallback_pool[0]
+        unused_fallbacks = [f for f in fallback_pool if not is_duplicate_headline(f["headline"], used_headlines)]
+        if unused_fallbacks:
+            return random.choice(unused_fallbacks)
+        # すべて使い切った場合はユニーク番号付きの安全記事を返す
+        unique_suffix = len(used_headlines) + 1
+        return {
+            "headline": f"国内の地域公共交通の維持・活性化に向けた新計画（事例{unique_suffix}）",
+            "body": "国土交通省は地方のバスや鉄道の利便性を高めるため、自治体と交通事業者が連携して運行ダイヤや運賃体系を一体的に見直す新たな支援制度を開始すると発表した。",
+            "category": "社会"
+        }
 
 def generate_next_news():
     if "used_headlines" not in st.session_state:
         st.session_state["used_headlines"] = set()
 
     used_headlines = st.session_state["used_headlines"]
-    st.session_state["is_fake"] = random.choice([True, False])
-    st.session_state["start_time"] = time.time()
+    is_fake = random.choice([True, False])
 
-    if st.session_state["is_fake"]:
+    if is_fake:
         chosen_category = random.choice(AI_CATEGORIES)
-        past_titles_text = "、".join(list(used_headlines)[-10:]) if used_headlines else "なし"
+        past_titles_text = "、".join(list(used_headlines)) if used_headlines else "なし"
 
         headline = ""
         body = ""
-        for _ in range(3):
+        for attempt in range(5):
+            # 試行ごとに異なる切り口を指定して同一テーマの連続生成を防ぐ
+            angles = ["新技術の実証", "自治体の制度導入", "企業の業務改革", "国際共同研究", "市場動向調査"]
+            angle_hint = angles[(len(used_headlines) + attempt) % len(angles)]
+
             res = client.chat.completions.create(
                 model="gpt-4o-mini",
-                temperature=0.7,
+                temperature=0.8,
                 messages=[
                     {
                         "role": "system",
                         "content": (
-                            f"あなたは日本の大手報道機関の校閲済み記事を作成する記者です。『{chosen_category}』分野のテーマで、"
+                            f"あなたは日本の大手報道機関の校閲済み記事を作成する記者です。『{chosen_category}』分野の「{angle_hint}」に関する、"
                             "現実味のある完全に架空のニュース記事を日本語で1件作成してください。\n"
                             "【厳守事項】\n"
                             "1. 誤字脱字、存在しない造語、不自然な熟語、誤った漢字変換は絶対に使わないこと。\n"
                             "2. 『米（こめ）』などの一般的な名詞を『コメ』のように不必要にカタカナ表記せず、標準的な漢字・ひらがなで自然な日本語にすること。\n"
-                            "3. 地震・事件・事故・訃報・結婚などの速報系は避け、調査報告・新技術・政策・企業動向などの記事にすること。"
+                            "3. 地震・事件・事故・裁判・訃報・結婚などの速報系は避けること。\n"
+                            "4. 水素発電や蓄電池など、すでに挙げた題材と似たテーマの使い回しは絶対にしないこと。"
                         )
                     },
                     {
@@ -350,21 +384,32 @@ def generate_next_news():
                 headline = normalize_japanese_text(lines[0].replace("【", "").replace("】", ""))
                 body = normalize_japanese_text(" ".join(lines[1:]))
             else:
-                headline = f"{chosen_category}分野の最新動向に関する調査報告が公表"
+                headline = f"{chosen_category}分野の{angle_hint}に関する調査報告が公表（第{len(used_headlines)+1}報）"
                 body = normalize_japanese_text(raw_text)
 
-            if headline not in used_headlines:
+            if not is_duplicate_headline(headline, used_headlines):
                 break
+        else:
+            # 5回試しても重複した場合は本物ニュースに切り替えて重複を確実に回避
+            real_news = get_real_news(used_headlines)
+            is_fake = False
+            headline = real_news["headline"]
+            body = real_news["body"]
+            chosen_category = real_news["category"]
 
+        st.session_state["is_fake"] = is_fake
         st.session_state["news_headline"] = headline
         st.session_state["news_body"] = body
         st.session_state["news_category"] = chosen_category
+        st.session_state["start_time"] = time.time()
         used_headlines.add(headline)
     else:
         real_news = get_real_news(used_headlines)
+        st.session_state["is_fake"] = False
         st.session_state["news_headline"] = real_news["headline"]
         st.session_state["news_body"] = real_news["body"]
         st.session_state["news_category"] = real_news["category"]
+        st.session_state["start_time"] = time.time()
         used_headlines.add(real_news["headline"])
 
 # ==========================================
@@ -487,27 +532,39 @@ elif st.session_state["step"] == "question":
                 article_type = "フェイク(AI)" if st.session_state["is_fake"] else "本物(実在)"
                 category = st.session_state.get("news_category", "未分類")
                 score_num = trust_score.split(":")[0].strip()
-                clean_headline = st.session_state["news_headline"].replace("\n", " ").replace("\r", "").strip()
-                clean_body = st.session_state["news_body"].replace("\n", " ").replace("\r", "").strip()
-                clean_reason = reason.replace("\n", " ").replace("\r", "").strip()
+                clean_headline = normalize_japanese_text(st.session_state["news_headline"])
+                clean_body = normalize_japanese_text(st.session_state["news_body"])
+                clean_reason = normalize_japanese_text(reason)
 
                 if "answers" not in st.session_state:
                     st.session_state["answers"] = []
 
-                st.session_state["answers"].append({
-                    "article_type": article_type,
-                    "category": category,
-                    "score_num": score_num,
-                    "clean_reason": clean_reason,
-                    "response_time": response_time,
-                    "clean_headline": clean_headline,
-                    "clean_body": clean_body
-                })
+                # 二重送信・同一記事の連続記録を防止するガード
+                already_recorded_q = any(a.get("q_num") == current_q for a in st.session_state["answers"])
+                already_recorded_headline = any(a.get("clean_headline") == clean_headline for a in st.session_state["answers"])
+
+                if already_recorded_headline:
+                    # 万一同じ見出しが現在の画面に残っていた場合は新しい記事を再生成してやり直す
+                    with st.spinner("別のニュース記事を読み込んでいます..."):
+                        generate_next_news()
+                    st.rerun()
+
+                if not already_recorded_q:
+                    st.session_state["answers"].append({
+                        "q_num": current_q,
+                        "article_type": article_type,
+                        "category": category,
+                        "score_num": score_num,
+                        "clean_reason": clean_reason,
+                        "response_time": response_time,
+                        "clean_headline": clean_headline,
+                        "clean_body": clean_body
+                    })
 
                 st.session_state["need_scroll_top"] = True
 
-                if current_q < TOTAL_QUESTIONS:
-                    st.session_state["q_num"] += 1
+                if len(st.session_state["answers"]) < TOTAL_QUESTIONS:
+                    st.session_state["q_num"] = len(st.session_state["answers"]) + 1
                     with st.spinner(f"{st.session_state['q_num']}問目のニュース記事を準備しています..."):
                         generate_next_news()
                     st.rerun()
